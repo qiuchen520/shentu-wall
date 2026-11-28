@@ -29,6 +29,22 @@ const UA = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
+/* ---------------- 神图君接口常量 ---------------- */
+
+const ST_API = 'https://stapi.youpengw.com/minixhs/v1/shentujun/';
+const ST_APPID = '6800e1cb993c2f0001f2dfba';
+const ST_TABLE = 'PXhw7UT1B0a9kQDKZsjIASmOezxYG4CHo5Jyfg2b8FLpEvRr3WtVnlqMidu6cN';
+
+/**
+ * 服务端能不能自己抓？能。
+ * 之前以为不行，是因为 UA 用错了 —— 服务端认的是 UA 里的 xhsminiapp 标识。
+ * 实测：UA 带 xhsminiapp 就通，去掉就「信息有误」。
+ * Referer 反而不重要。
+ */
+const ST_UA = 'Dalvik/2.1.0 (Linux; U; Android 10; Readboy_C30 Build/QKQ1.190918.001) '
+  + 'Resolution/2560*1600 Version/9.53.3 Build/9533801 Device/(READBOY;Readboy_C30) '
+  + 'discover/9.53.3 xhsminiapp/3.152.1';
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -48,7 +64,7 @@ const MIME = {
 
 // ---------------------------------------------------------------- 数据库
 
-let db = { version: 1, updated: 0, authors: {}, items: [] };
+let db = { version: 1, updated: 0, authors: {}, items: [], meta: {} };
 let saveTimer = null;
 
 function ensureDataDir() {
@@ -66,7 +82,8 @@ function loadDb() {
           version: 1,
           updated: parsed.updated || 0,
           authors: parsed.authors || {},
-          items: Array.isArray(parsed.items) ? parsed.items : []
+          items: Array.isArray(parsed.items) ? parsed.items : [],
+          meta: parsed.meta || {}
         };
       }
     }
@@ -105,6 +122,154 @@ function writeDbFile() {
 function log(msg) {
   const t = new Date().toISOString().replace('T', ' ').slice(0, 19);
   console.log(`[${t}] ${msg}`);
+}
+
+/* ---------------- 神图君协议 ---------------- */
+
+/**
+ * 签名。第一个版本写成 charCode +3 是错的，
+ * 正确的是「字符在 62 字表里的下标 +3」，不在表里的（JWT 的 - _ .）原样保留。
+ * 服务端能逆推回 token，所以它是可逆混淆，不是哈希。
+ */
+function stSign(token, ts) {
+  const e = token + '###' + ts;
+  let out = '';
+  for (let i = 0; i < e.length; i++) {
+    const c = e[i];
+    const idx = ST_TABLE.indexOf(c);
+    const m = idx < 0 ? c : ST_TABLE[(idx + 3) % 62];
+    out += ST_TABLE[Math.floor(Math.random() * 62)] + m
+      + ST_TABLE[Math.floor(Math.random() * 62)];
+  }
+  return out;
+}
+
+/** 当前凭证：环境变量优先，其次 db 里存着的 */
+function stCreds() {
+  return {
+    token: process.env.XHS_TOKEN || (db.meta && db.meta.token) || '',
+    openid: process.env.XHS_OPENID || (db.meta && db.meta.openid) || ''
+  };
+}
+
+function decodeJwtExp(token) {
+  try {
+    const p = token.split('.')[1];
+    const json = Buffer.from(p.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+    return JSON.parse(json).expire_time || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+async function stCall(method, data) {
+  const { token, openid } = stCreds();
+  if (!token || !openid) throw new Error('还没配 token / openid');
+
+  const payload = Object.assign({
+    version: 1, appid: ST_APPID, openid, timestamp: Date.now()
+  }, data);
+
+  const res = await fetch(ST_API + method, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': ST_UA,
+      'sign': stSign(token, Math.round(Date.now() / 1000))
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(20000)
+  });
+
+  const text = await res.text();
+  const i = text.lastIndexOf('{"code"');
+  const body = i >= 0 ? text.slice(i) : text;
+  let json;
+  try {
+    json = JSON.parse(body);
+  } catch (e) {
+    throw new Error('返回不是 JSON：' + body.slice(0, 120));
+  }
+  if (json.code !== 1) {
+    throw new Error(`code=${json.code} msg=${json.msg}`);
+  }
+  return json.data;
+}
+
+/** 抓一个作者的全部作品，翻页直到空 */
+async function pullAuthor(homepageId, uid, maxPages) {
+  const limit = 36;
+  const pages = Math.min(Math.max(1, maxPages || 40), 200);
+  const seen = new Set(db.items.map((x) => x.id));
+  let added = 0, skipped = 0, fetched = 0, emptyStreak = 0;
+
+  for (let page = 1; page <= pages; page++) {
+    const data = await stCall('photoList', {
+      homepage_id: homepageId,
+      classify_id: 0,
+      sort_type: 0,
+      album_id: 0,
+      uid: uid || 0,
+      page,
+      limit,
+      action: 'cover'
+    });
+
+    const list = (data && data.photoList) || [];
+    if (!list.length) break;
+    fetched += list.length;
+
+    const items = [];
+    for (const p of list) {
+      const url = p.video_url || p.url;
+      if (!url) continue;
+      const id = String(p.id);
+      if (seen.has(id)) { skipped++; continue; }
+      seen.add(id);
+      items.push({
+        id,
+        url,
+        type: p.file_type === 'video' ? 'video' : 'image',
+        thumb: p.thumb_url || '',
+        date: p.date || '',
+        title: p.title || ''
+      });
+    }
+
+    if (items.length) {
+      added += items.length;
+      ingest(homepageId, uid, items, null);
+      saveDb(true);
+      log(`第 ${page} 页 +${items.length}，累计 ${added}`);
+      emptyStreak = 0;
+    } else {
+      // 整页都是已存在的，说明翻到底了（服务端不认 limit，固定每页 30 条）
+      emptyStreak++;
+      if (emptyStreak >= 2) break;
+    }
+
+    // 注意：不要用 list.length < limit 来判断结束。
+    // 实测服务端无论 limit 传多少，都固定返回 30 条。
+    await new Promise((r) => setTimeout(r, 350));   // 别把人家打急了
+  }
+
+  return { added, skipped, fetched };
+}
+
+/** 把一批作品并进库 */
+function ingest(homepageId, uid, items, authorMeta) {
+  const aid = String(homepageId);
+  const old = db.authors[aid] || {};
+  db.authors[aid] = {
+    uid: uid || old.uid || 0,
+    name: (authorMeta && authorMeta.name) || old.name || ('作者 ' + aid),
+    avatar: (authorMeta && authorMeta.avatar) || old.avatar || '',
+    total: (authorMeta && authorMeta.total) || old.total || 0,
+    updated: Date.now()
+  };
+  for (const it of items) {
+    db.items.push(Object.assign({ aid, uid: uid || 0, added: Date.now() }, it));
+  }
 }
 
 // ---------------------------------------------------------------- 工具
@@ -367,6 +532,47 @@ const server = http.createServer((req, res) => {
 
     if (pathname === '/api/import' && req.method === 'POST') {
       return handleImport(req, res, q);
+    }
+
+    // 服务端自己抓。需要先配好 token + openid
+    if (pathname === '/api/pull') {
+      const aid = q.get('homepage_id') || q.get('aid') || '';
+      const uid = parseInt(q.get('uid') || '0', 10);
+      const pages = parseInt(q.get('pages') || '40', 10);
+      if (!aid) return sendJson(res, 400, { ok: false, error: '缺少 homepage_id' });
+      if (!checkAuth(req, q)) return sendJson(res, 401, { ok: false, error: '口令不对' });
+      return pullAuthor(aid, uid, pages)
+        .then((r) => sendJson(res, 200, Object.assign(
+          { ok: true, homepage_id: aid, total: db.items.length }, r)))
+        .catch((e) => sendJson(res, 502, { ok: false, error: String(e.message || e) }));
+    }
+
+    if (pathname === '/api/config') {
+      if (req.method !== 'POST') {
+        const c = stCreds();
+        return sendJson(res, 200, {
+          ok: true,
+          has_token: !!c.token,
+          has_openid: !!c.openid,
+          token_expire: c.token ? decodeJwtExp(c.token) : 0,
+          now: Math.round(Date.now() / 1000)
+        });
+      }
+      return readBody(req).then((raw) => {
+        let p = {};
+        try { p = JSON.parse(raw); } catch (e) { }
+        if (!checkAuth(req, q, p.token)) return sendJson(res, 401, { ok: false, error: '口令不对' });
+        db.meta = db.meta || {};
+        if (p.xhs_token) db.meta.token = String(p.xhs_token).trim();
+        if (p.openid) db.meta.openid = String(p.openid).trim();
+        if (p.name) db.meta.name = String(p.name);
+        saveDb(true);
+        const c = stCreds();
+        sendJson(res, 200, {
+          ok: true, has_token: !!c.token, has_openid: !!c.openid,
+          token_expire: c.token ? decodeJwtExp(c.token) : 0
+        });
+      }).catch((e) => sendJson(res, 400, { ok: false, error: String(e.message || e) }));
     }
 
     if (pathname === '/api/stats') {
