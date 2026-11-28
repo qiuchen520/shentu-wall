@@ -5,44 +5,56 @@
 
 ---
 
-## 一、先看清楚这个项目能干什么、不能干什么
+## 一、它是怎么拿到数据的
 
-**能：**
+**服务端自己抓。** 不需要手机参与，不需要插件，装好配一个 token 就能拉。
 
-- 把抓到的作品存成一份 JSON 库
-- 网页画廊，瀑布流、按作者筛、按类型筛、无限滚动
-- 代理图片和视频（`/p/<id>`），下载原文件（`/d/<id>`）
-- 一个 HTTP 接口给手机端（XhsSpy 插件）往里推数据
-
-**不能：**
-
-- **服务端不能自己抓神图君的接口。** 这是硬限制，不是没写完。
-
-原因：神图君的 `/photoList`、`/search`、`/homepageInfo` 这些接口，
-服务端校验的是**小红书宿主带上去的身份**。你在服务器上用 Python、Node、curl
-发同样的请求，参数一字不差、签名算得完全正确，返回的永远是：
-
-```json
-{"code":0,"msg":"信息有误","time":"1795849442","data":null}
-```
-
-只有在小程序内部通过 `xhs.request` 发出去的请求才能通。
-
-所以数据流是单向的：
+一开始我以为服务端发不了请求（外面怎么发都返回「信息有误」），后来抓了一下宿主
+`xhs.request` 实际发出的请求头，发现**没有任何 cookie、没有 token 头、没有身份票据**，
+只有两样东西：
 
 ```
-手机上的小红书（神图君）         这台服务器
-  XhsSpy 插件跑 JS                │
-  xhs.request 翻页拿 URL   ──POST──▶  /api/import
-                                  │
-                                  ▼
-                              data/db.json
-                                  │
-                                  ▼
-                              网页画廊 / 代理下载
+User-Agent: Dalvik/2.1.0 (Linux; U; Android 10; ...) discover/9.53.3 xhsminiapp/3.152.1
+Referer:    https://www.xiaohongshu.com/6800e1cb993c2f0001f2dfba/1.0.15   ← 其实不重要
 ```
 
-**抓取在手机上，展示在服务器上。** 别想着把抓取逻辑搬到服务器，搬不过去。
+服务端认的是 **UA 里的 `xhsminiapp`**。之前一直失败是因为我用了微信的 UA
+（`MicroMessenger/8.0.40`），跟这个接口八竿子打不着。
+
+实测对照：
+
+| UA | Referer | sign | 结果 |
+|---|---|---|---|
+| 小程序 UA | 有 | 有 | ✅ success |
+| 小程序 UA | **无** | 有 | ✅ success |
+| 普通 UA | 有 | 有 | ❌ 信息有误 |
+| 小程序 UA | 有 | **无** | ❌ 当前访问人数过多 |
+
+所以三个条件缺一不可：**小程序 UA + 真实 openid + 正确 sign**。
+
+数据流现在就一条线：
+
+```
+server.js  ──POST photoList──▶  stapi.youpengw.com
+   │                               │
+   └──── 拿到 url 列表 ◀────────────┘
+              │
+              ▼
+          data/db.json  ──▶  网页画廊 / 代理 / 下载
+```
+
+手机端的 XhsSpy 插件现在只剩一个作用：**帮你换 token**（见第三节）。
+
+---
+
+## 一·补、关于 token
+
+token 是 JWT（HS256），**没法自己造**。我试过把 payload 里的 `expire_time` 改成
+2100 年、签名随便填，直接判 `-10002 参数异常`。密钥在服务端，这条路走不通。
+
+`openid` 倒是不随 token 变，一个 token 能抓全站**所有作者**的作品。
+
+token 有效期 **1 小时**，过期就 `信息有误`。刷新方式见第三节。
 
 ---
 
@@ -65,77 +77,87 @@ Node 版本要求 **18 或更高**。检查：`node -v`。
 
 ---
 
-## 三、数据从哪来
+## 三、配 token 和抓数据
 
-### 3.1 在手机里抓
+### 3.1 拿到 token 和 openid
 
-1. 小红书里打开神图君，进任意一个作者主页
-2. 打开 XhsSpy 悬浮窗 → 工具 → 执行 JS
-3. 粘下面这段（把 `TOKEN` 和 `SERVER` 换成你自己的）
+token 一小时过期，**必须从手机上的小红书里拿**，服务器没法自己续。
+
+1. 小红书里打开神图君（随便哪个页面）
+2. XhsSpy 悬浮窗 → 工具 → 执行 JS
+3. 粘这段，把 `SERVER` 和 `TOKEN` 换成你自己服务器的：
 
 ```js
 (async function () {
   const SERVER = 'https://你的域名';
-  const TOKEN  = '你设的口令';
-  const AID    = 1496151;      // homepage_id
-  const UID    = 99913;        // uid
-  const APPID  = '6800e1cb993c2f0001f2dfba';
-  const OID    = '<你的 openid>';
+  const TOKEN  = '你在服务器上设的 TOKEN';
 
-  const all = [];
-  for (let page = 1; page <= 30; page++) {
-    const r = await new Promise(res => xhs.request({
-      url: 'https://stapi.youpengw.com/minixhs/v1/shentujun/photoList',
-      method: 'POST',
-      data: {
-        homepage_id: AID, classify_id: 0, sort_type: 0, album_id: 0,
-        uid: UID, page, limit: 36, action: 'cover',
-        version: 1, appid: APPID, openid: OID, timestamp: Date.now()
-      },
-      success: res, fail: () => res(null)
-    }));
-    const list = r && r.data && r.data.data && r.data.data.photoList;
-    if (!list || !list.length) break;
-    for (const p of list) {
-      all.push({
-        id: String(p.id),
-        url: p.video_url || p.url,
-        type: p.file_type === 'video' ? 'video' : 'image',
-        thumb: p.thumb_url || '',
-        date: p.date || '',
-        title: p.title || ''
-      });
-    }
-  }
+  // 1. 强制登录拿 code（渲染层没有 xhs.login，但底层桥有）
+  const login = await xhsBridge.callNative('login', { force: true });
+  if (!login || !login.code) return '登录失败: ' + JSON.stringify(login);
 
-  const resp = await fetch(SERVER + '/api/import', {
+  // 2. code 换 openid + token
+  const r = await new Promise(res => xhs.request({
+    url: 'https://stapi.youpengw.com/minixhs/v1/shentujun/getOpenid',
+    method: 'POST',
+    data: { code: login.code, appid: '6800e1cb993c2f0001f2dfba', timestamp: Date.now() },
+    success: res, fail: () => res(null)
+  }));
+  const d = r && r.data && r.data.data;
+  if (!d) return '换取失败: ' + JSON.stringify(r);
+
+  // 3. 推给服务器
+  const resp = await fetch(SERVER + '/api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN },
-    body: JSON.stringify({
-      author: { homepage_id: AID, uid: UID, name: '作者名' },
-      items: all
-    })
+    body: JSON.stringify({ xhs_token: d.token, openid: d.openid })
   });
-  return '抓到 ' + all.length + ' 条 / ' + await resp.text();
+  return '已推送 token，有效期到 ' +
+    new Date(JSON.parse(atob(d.token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')))
+      .expire_time * 1000).toLocaleString() + ' / ' + await resp.text();
 })()
 ```
 
-> `xhs.request` 必须在小程序页面里跑，渲染层和逻辑层都有这个 API。
-> 注意渲染层的 `xhs` 是精简版，没有 `downloadFile` / `getStorageSync` / `login`，
-> 但 `request` 有，够用了。
+这条链路的关键是 `xhsBridge.callNative('login', {force:true})` —— 它会强制重新走
+一次登录，返回 `{code:"e55f5c62...", errMsg:"login:ok"}`。不用让用户退出重登，
+也不用碰缓存。
 
-### 3.2 或者手动导
+### 3.2 服务器抓一个作者
+
+```bash
+curl 'http://127.0.0.1:8080/api/pull?homepage_id=1496151&uid=99913&pages=20&k=你的TOKEN'
+```
+
+返回：
+
+```json
+{"ok":true,"homepage_id":"1496151","total":334,"added":334,"skipped":0,"fetched":334}
+```
+
+实测 334 个作品 **12.1 秒**抓完，服务端固定每页 30 条（传 `limit` 没用），
+脚本自己翻页、去重、落盘，页间隔 350ms。
+
+`uid` 怎么来？在作者主页上，`homepage_id` 和 `uid` 是一对，从页面缓存里能读到
+（`homepageInfo_<id>` 那条）。
+
+### 3.3 检查凭证状态
+
+```bash
+curl http://127.0.0.1:8080/api/config
+# {"ok":true,"has_token":true,"has_openid":true,"token_expire":1795853608,"now":1795851166}
+```
+
+`token_expire` 减去 `now` 就是剩余秒数，小于 600 就该续了。
+
+### 3.4 或者让插件直接推 URL
+
+不想让服务器抓也行，插件抓到 URL 后可以直接 POST 过来（老路子，仍然保留）：
 
 ```bash
 curl -X POST http://127.0.0.1:8080/api/import \
-  -H 'Content-Type: application/json' \
-  -H 'X-Token: 你的口令' \
-  -d '{
-    "author": {"homepage_id": 1496151, "uid": 99913, "name": "556"},
-    "items": [
-      {"id":"p1","url":"https://cdn.youpengw.com/shentu/uploads/xxx.mp4","type":"video","date":"2026-03-04"}
-    ]
-  }'
+  -H 'Content-Type: application/json' -H 'X-Token: 你的口令' \
+  -d '{"author":{"homepage_id":1496151,"uid":99913,"name":"556"},
+       "items":[{"id":"p1","url":"https://cdn.youpengw.com/...","type":"video"}]}'
 ```
 
 去重靠 `id`，重复推不会产生重复记录。
@@ -150,7 +172,9 @@ curl -X POST http://127.0.0.1:8080/api/import \
 | GET | `/api/stats` | 总数、图片数、视频数、作者数 |
 | GET | `/api/authors` | 作者列表，带各作者作品数 |
 | GET | `/api/list` | 作品分页。参数：`author` `type` `q` `page` `limit` |
-| POST | `/api/import` | 导入，需要 `X-Token` 或 `?k=` |
+| GET | `/api/pull` | **服务端自己抓**。参数：`homepage_id` `uid` `pages`，要口令 |
+| GET/POST | `/api/config` | 查看 / 更新 token 和 openid |
+| POST | `/api/import` | 插件推 URL 导入（备用），需要 `X-Token` 或 `?k=` |
 | GET | `/p/<id>` | 代理原文件（视频加 `?t=thumb` 拿封面） |
 | GET | `/d/<id>` | 强制下载（带 Content-Disposition） |
 | GET | `/` | 网页画廊 |
@@ -215,7 +239,9 @@ bash deploy.sh
 | `PORT` | `8080` | 监听端口 |
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `DATA_DIR` | `./data` | 数据目录，**记得挂持久卷** |
-| `TOKEN` | 空 | 导入口令。留空则只有本机 127.0.0.1 能导入 |
+| `TOKEN` | 空 | 操作口令。留空则只有本机 127.0.0.1 能调写接口 |
+| `XHS_TOKEN` | 空 | 神图君的 JWT，一小时过期。也可以用 `/api/config` 动态写 |
+| `XHS_OPENID` | 空 | 你的 openid，64 位 hex，不随 token 变 |
 
 ---
 
@@ -247,7 +273,7 @@ shentu-wall/
 
 ## 八、已知限制
 
-1. **服务端抓不了接口**（见第一节），必须靠插件推
+1. **token 一小时过期**，服务器没法自己续，得从手机端推一次（见 3.1）
 2. **托管平台的磁盘大多不持久**，重启丢数据，务必挂卷
 3. **视频没有封面**时列表显示灰块，这是故意的 —— 不然一屏几十个视频会一次拉几百 MB
 4. 单进程内存存储 + JSON 落盘，几万条以内没问题，再多该上 SQLite 了
