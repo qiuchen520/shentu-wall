@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: shentu-wall
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: "echo '零依赖，无需构建'"
+    startCommand: "node server.js"
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: DATA_DIR
+        value: /app/data
+      - key: TOKEN
+        generateValue: true
+    disk:
+      name: shentu-data
+      mountPath: /app/data
+      sizeGB: 1
