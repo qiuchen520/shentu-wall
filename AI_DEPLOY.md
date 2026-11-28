@@ -147,6 +147,69 @@ nginx 示例见 `nginx.conf.example`。
 
 ---
 
+## 4.5 关于 token —— 唯一需要人类动手的一步
+
+**部署本身不需要 token。** 没有 token 服务照样能起、页面照样能开，只是抓不到数据。
+
+如果你是被叫来部署的 AI，而用户没给 token，**不要自己去生成，也不要改代码绕过**，
+直接告诉用户「这一步需要你在手机上做一次」，把下面这段发给他：
+
+```
+1. 手机小红书打开「神图君」任意页面
+2. 打开 XhsSpy 悬浮窗 → 工具 → 执行 JS
+3. 粘这段（把 SERVER 和 TOKEN 换成服务器地址和口令）：
+
+(async function () {
+  const SERVER = 'https://你的域名';
+  const TOKEN  = '服务器上设的 TOKEN';
+  const login = await xhsBridge.callNative('login', { force: true });
+  if (!login || !login.code) return '登录失败: ' + JSON.stringify(login);
+  const r = await new Promise(res => xhs.request({
+    url: 'https://stapi.youpengw.com/minixhs/v1/shentujun/getOpenid',
+    method: 'POST',
+    data: { code: login.code, appid: '6800e1cb993c2f0001f2dfba', timestamp: Date.now() },
+    success: res, fail: () => res(null)
+  }));
+  const d = r && r.data && r.data.data;
+  if (!d) return '换取失败: ' + JSON.stringify(r);
+  const resp = await fetch(SERVER + '/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN },
+    body: JSON.stringify({ xhs_token: d.token, openid: d.openid })
+  });
+  return '已推送 / ' + await resp.text();
+})()
+
+4. 把它返回的字符串发回给我
+```
+
+也可以不走接口，直接设两个环境变量：
+
+```
+XHS_TOKEN=<返回里的 token>
+XHS_OPENID=<返回里的 openid>
+```
+
+### 几个必须知道的约束
+
+| 事实 | 后果 |
+|---|---|
+| token 是 HS256 JWT，密钥在服务端 | **造不出来**。别试，我试过改 `expire_time` 到 2100 年，直接 `-10002` |
+| token 有效期 **1 小时** | 过期后所有接口返回「信息有误」，需要重新推一次 |
+| `openid` 不随 token 变 | 写一次就行 |
+| 一个 token 能抓**全站所有作者** | 不是只能抓自己关注的 |
+
+### 验证 token 还有多久
+
+```bash
+curl http://127.0.0.1:8080/api/config
+# {"ok":true,"has_token":true,"has_openid":true,"token_expire":1795853608,"now":1795851166}
+```
+
+`token_expire - now` 就是剩余秒数，小于 600 就该让用户续了。
+
+---
+
 ## 5. 各平台速查
 
 ### Render
