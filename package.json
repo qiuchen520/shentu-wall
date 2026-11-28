@@ -1,0 +1,16 @@
+{
+  "name": "shentu-wall",
+  "version": "1.0.0",
+  "description": "神图君作品画廊 · 零依赖 Node.js 服务端",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "keywords": ["shentujun", "gallery", "wallpaper", "node"],
+  "license": "MIT"
+}
