@@ -209,8 +209,10 @@ bash deploy.sh
 
 ## 7. 不要做的事
 
-- ❌ 不要试图在服务器上直接请求 `stapi.youpengw.com`。服务端认小红书宿主身份，
-  外部请求一律 `{"code":0,"msg":"信息有误"}`，跟签名和 token 无关。抓取只能在手机端做。
+- ⚠️ 请求 `stapi.youpengw.com` 时 **User-Agent 必须带 `xhsminiapp`**，否则一律
+  `{"code":0,"msg":"信息有误"}`。这一条踩过坑，别去「优化」掉 UA。
+- ⚠️ `/photoList` 固定每页返回 30 条，**传 `limit` 无效**。翻页判断不能写
+  `list.length < limit`，会一页就停。
 - ❌ 不要把这个服务改成多进程 / cluster 模式
 - ❌ 不要把 `data/db.json` 提交到 git（`.gitignore` 已经排除了）
 - ❌ 不要给导入接口加跨域限制 —— 手机上的插件要直接 POST 过来
