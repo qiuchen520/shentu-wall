@@ -1,0 +1,16 @@
+[Unit]
+Description=ShenTuJun Gallery
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/shentu-wall
+EnvironmentFile=/opt/shentu-wall/.env
+ExecStart=/usr/bin/node /opt/shentu-wall/server.js
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/shentu-wall.log
+StandardError=append:/var/log/shentu-wall.log
+
+[Install]
+WantedBy=multi-user.target
