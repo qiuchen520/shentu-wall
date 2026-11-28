@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e1017">
+<title>神图君 · 作品集</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">
+    <span class="dot"></span>
+    <h1>神图君作品集</h1>
+  </div>
+  <div class="stats" id="stats">加载中…</div>
+</header>
+
+<nav class="filter">
+  <div class="chips" id="authors"></div>
+  <div class="chips" id="types">
+    <button class="chip on" data-type="">全部</button>
+    <button class="chip" data-type="image">图片</button>
+    <button class="chip" data-type="video">视频</button>
+  </div>
+</nav>
+
+<main id="grid" class="grid"></main>
+
+<div id="empty" class="empty" hidden>
+  <p>还没有作品。</p>
+  <p class="dim">用 XhsSpy 插件在神图君里抓一批，推到 <code>/api/import</code> 就有了。</p>
+</div>
+
+<div id="sentinel"></div>
+
+<div id="viewer" class="viewer" hidden>
+  <div class="viewer-mask" data-close></div>
+  <div class="viewer-body">
+    <button class="close" data-close>×</button>
+    <div id="viewerMedia" class="viewer-media"></div>
+    <div class="viewer-info">
+      <div id="viewerTitle" class="vt"></div>
+      <div id="viewerMeta" class="vm"></div>
+      <div class="vacts">
+        <a id="viewerDl" class="btn" href="#" download>下载原文件</a>
+        <a id="viewerOpen" class="btn ghost" href="#" target="_blank" rel="noreferrer">直链打开</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
